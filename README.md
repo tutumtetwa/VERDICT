@@ -27,4 +27,11 @@ pip install -r requirements.txt
 python app.py      # http://localhost:5000
 ```
 
+## Tests
+```bash
+pip install pytest
+pytest -q
+```
+The suite is offline: it only uses private and loopback hosts, which the SSRF guard refuses before any request is made. CI runs it on every push.
+
 Built by Tutu Mtetwa & Tate Nyoni (CS 455 final project).
