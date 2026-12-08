@@ -31,6 +31,11 @@ def home():
     return render_template("index.html", ocr_enabled=OCR_ENABLED)
 
 
+@app.route("/privacy")
+def privacy():
+    return render_template("privacy.html")
+
+
 @app.route("/robots.txt")
 def robots():
     body = f"User-agent: *\nAllow: /\nSitemap: {request.url_root}sitemap.xml\n"
@@ -42,7 +47,7 @@ def sitemap():
     body = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-        f"<url><loc>{request.url_root}</loc></url></urlset>"
+        f"<url><loc>{request.url_root}</loc></url><url><loc>{request.url_root}privacy</loc></url></urlset>"
     )
     return app.response_class(body, mimetype="application/xml")
 

@@ -33,3 +33,10 @@ def test_security_headers(client):
 
 def test_unknown_route_404(client):
     assert client.get("/nope").status_code == 404
+
+
+def test_privacy_page_and_sitemap(client):
+    r = client.get("/privacy")
+    assert r.status_code == 200 and b"never" in r.data
+    assert b"/privacy" in client.get("/sitemap.xml").data
+    assert b'href="/privacy"' in client.get("/").data
