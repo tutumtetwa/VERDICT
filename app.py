@@ -1,6 +1,9 @@
 import os
 import tempfile
 
+import time
+from collections import defaultdict, deque
+
 from flask import Flask, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 
@@ -49,8 +52,30 @@ def health():
     return jsonify(status="ok", ocr=OCR_ENABLED)
 
 
+_hits = defaultdict(deque)
+
+
+def rate_limited(limit=20, window=60.0):
+    """Per-IP sliding window. Each scan makes outbound requests (link expansion, geolocation), so
+    without a limit the endpoint could be used to send traffic at other sites."""
+    if app.config.get("TESTING"):
+        return False
+    ip = (request.headers.get("x-real-ip") or request.remote_addr or "?").split(",")[0].strip()
+    now, q = time.monotonic(), _hits[ip]
+    while q and now - q[0] > window:
+        q.popleft()
+    if len(q) >= limit:
+        return True
+    q.append(now)
+    if len(_hits) > 10_000:
+        _hits.clear()
+    return False
+
+
 @app.route("/analyze", methods=["POST"])
 def analyze():
+    if rate_limited():
+        return jsonify(error="Too many scans. Wait a minute and try again."), 429
     text_to_scan = request.form.get("message", "")[:MAX_TEXT]
     sender = request.form.get("sender", "")
 
@@ -70,15 +95,19 @@ def analyze():
     if not text_to_scan.strip():
         return jsonify(error="No text provided.")
 
-    verdict, confidence = spam_engine.predict_text_ml(text_to_scan)
+    verdict, spam_score = spam_engine.predict_text_ml(text_to_scan)
     urls, link_risks = spam_engine.analyze_links(text_to_scan)
     all_alerts = link_risks + spam_engine.analyze_sender(sender) + spam_engine.detect_homoglyphs(text_to_scan)
 
+    # A critical forensic finding marks the message malicious even if the text model thinks it's
+    # fine. The model's own score is still reported as-is (no made-up confidence number).
     critical = ["Homoglyph Detected", "Burner Phone", "Geo Alert", "IP URL"]
+    reason = "model"
     if verdict == "SAFE" and any(t in a for a in all_alerts for t in critical):
-        verdict, confidence = "SPAM", 95.5
+        verdict, reason = "SPAM", "forensics"
 
-    return jsonify(verdict=verdict, confidence=confidence, urls_found=urls, alerts=all_alerts)
+    return jsonify(verdict=verdict, spam_score=spam_score, confidence=spam_score, reason=reason,
+                   urls_found=urls, alerts=all_alerts)
 
 
 @app.errorhandler(413)

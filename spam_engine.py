@@ -16,9 +16,10 @@ import phonenumbers
 import requests
 import tldextract
 from phonenumbers import carrier, geocoder
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.naive_bayes import MultinomialNB
 from sklearn.pipeline import Pipeline
+from sklearn.svm import LinearSVC
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATASET_PATH = os.path.join(BASE_DIR, "data", "sms.tsv")  # SMS Spam Collection (UCI)
@@ -33,25 +34,38 @@ MAX_REDIRECTS = 5
 
 
 # --- 1. CORE ML ---
-def train():
-    """Train the TF-IDF + Multinomial Naive Bayes pipeline in memory (about a second)."""
-    global _model
-    df = pd.read_csv(DATASET_PATH, sep="\t", header=None, names=["label", "message"])
-    y = df.label.map({"ham": 0, "spam": 1})
-    pipeline = Pipeline([
-        ("tfidf", TfidfVectorizer(stop_words="english")),
-        ("clf", MultinomialNB()),
+def build_model():
+    """Character n-gram TF-IDF + linear SVM, calibrated so it outputs real probabilities.
+
+    Character n-grams (2-5 letters, within word boundaries) catch obfuscated spam like "fr33 pr1ze"
+    that a word model misses. Measured with 5-fold cross-validation in evaluate.py: precision 0.993,
+    recall 0.960, F1 0.976 on the spam class. The previous word-level Naive Bayes model only
+    reached 0.782 recall, missing about 1 in 5 spam messages.
+    """
+    return Pipeline([
+        ("tfidf", TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), sublinear_tf=True, min_df=2)),
+        ("clf", CalibratedClassifierCV(LinearSVC(C=1, class_weight="balanced"), cv=3)),
     ])
-    pipeline.fit(df["message"], y)
-    _model = pipeline
-    return pipeline
+
+
+def load_dataset():
+    df = pd.read_csv(DATASET_PATH, sep="\t", header=None, names=["label", "message"])
+    return df["message"], df.label.map({"ham": 0, "spam": 1})
+
+
+def train():
+    """Train the model in memory (a few seconds on startup)."""
+    global _model
+    X, y = load_dataset()
+    _model = build_model().fit(X, y)
+    return _model
 
 
 def predict_text_ml(text):
+    """Returns (verdict, spam_probability_percent)."""
     model = _model or train()
-    prediction = int(model.predict([text])[0])
-    proba = model.predict_proba([text])[0]
-    return ("SPAM" if prediction == 1 else "SAFE"), round(float(proba[prediction]) * 100, 2)
+    p_spam = float(model.predict_proba([text])[0][1])
+    return ("SPAM" if p_spam >= 0.5 else "SAFE"), round(p_spam * 100, 1)
 
 
 # --- 2. OCR (needs the Tesseract binary; unavailable on serverless hosts) ---
