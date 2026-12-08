@@ -65,3 +65,20 @@ def test_invalid_phone_sender():
 
 def test_empty_sender():
     assert se.analyze_sender("   ") == []
+
+
+def test_model_quality_on_held_out_data():
+    """Guard against a model regression: hold out 20% and require high precision and recall."""
+    from sklearn.metrics import precision_score, recall_score
+    from sklearn.model_selection import train_test_split
+    X, y = se.load_dataset()
+    Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.2, stratify=y, random_state=7)
+    pred = se.build_model().fit(Xtr, ytr).predict(Xte)
+    assert precision_score(yte, pred) >= 0.95
+    assert recall_score(yte, pred) >= 0.90
+
+
+def test_obfuscated_spam_is_caught():
+    se.train()
+    verdict, score = se.predict_text_ml("WINNER!! claim your fr33 pr1ze now, txt CLAIM to 80086")
+    assert verdict == "SPAM" and score > 90

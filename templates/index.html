@@ -175,8 +175,9 @@
     <div id="results-col">
         <div class="verdict-box" id="verdict-box">
             <div class="score-ring" id="score-ring">0%</div>
+            <div id="score-label" style="color:#64748b; font-size:11px; letter-spacing:1px; text-transform:uppercase; margin-top:6px;">Spam score</div>
             <div class="verdict-title" id="verdict-text">ANALYZING</div>
-            <div style="color:#64748b; margin-top:10px; font-size:13px;" id="verdict-desc">Processing neural network...</div>
+            <div style="color:#64748b; margin-top:10px; font-size:13px;" id="verdict-desc">Running the classifier and forensic checks...</div>
         </div>
 
         <div class="glass-panel" style="padding: 25px;">
@@ -285,14 +286,17 @@
             if(data.verdict === 'SPAM') {
                 vBox.classList.add('is-spam');
                 vText.innerText = "MALICIOUS THREAT";
-                vDesc.innerText = "High-confidence threat indicators detected by AI & Heuristics.";
+                vDesc.innerText = data.reason === 'forensics'
+                    ? "The text looks ordinary, but a forensic check (below) found a red flag."
+                    : "The classifier rates this text as likely spam or phishing.";
             } else {
                 vBox.classList.add('is-safe');
                 vText.innerText = "SAFE COMMUNICATION";
                 vDesc.innerText = "No known threat patterns or forensic anomalies found.";
             }
-            // Fix: Check if confidence is valid number, else default to 0
-            ring.innerText = (data.confidence ? Math.round(data.confidence) : 0) + "%";
+            // Spam score = the model's probability that the text is spam
+            ring.innerText = Math.round(data.spam_score || 0) + "%";
+            ring.title = "Model's spam probability";
 
             const alerts = document.getElementById('alerts-container');
             alerts.innerHTML = "";
