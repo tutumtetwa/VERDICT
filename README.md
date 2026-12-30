@@ -28,13 +28,12 @@ while keeping false alarms under 1%. A test holds out 20% of the data and fails 
 below 0.90, so a future change can't quietly make the model worse.
 
 **Honest limits:** the dataset is SMS spam from around 2011, so modern phishing ("your account is suspended, verify at…")
-scores lower than it should. That's exactly why the forensic link and sender checks exist alongside the model. The SSRF
-guard checks the resolved IP before each request; a DNS answer that changes between the check and the request (DNS
-rebinding) isn't covered, and only redirect headers are read, never response bodies.
+scores lower than it should. That's exactly why the forensic link and sender checks exist alongside the model.
 
 ## Security notes
 - User-derived text is HTML-escaped before it's rendered
-- URL expansion refuses private, loopback and link-local addresses on every redirect hop (SSRF guard)
+- URL expansion refuses private, loopback and link-local addresses on every redirect hop (SSRF guard). The address is
+  checked again on the open connection before anything is sent, and only redirect headers are read, never response bodies
 - 5 MB upload limit. Uploads go to temp files and are deleted immediately. Nothing is stored.
 - `/analyze` is rate-limited per IP (20 scans a minute), since each scan makes outbound requests.
 
@@ -42,6 +41,7 @@ rebinding) isn't covered, and only redirect headers are read, never response bod
 Python · Flask · scikit-learn · pandas · tldextract · phonenumbers · deployed on Vercel
 
 ## Run locally
+Needs Python 3.11 or newer.
 ```bash
 pip install -r requirements.txt
 python app.py      # http://localhost:5000

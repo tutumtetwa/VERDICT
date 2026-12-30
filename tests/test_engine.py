@@ -82,3 +82,49 @@ def test_obfuscated_spam_is_caught():
     se.train()
     verdict, score = se.predict_text_ml("WINNER!! claim your fr33 pr1ze now, txt CLAIM to 80086")
     assert verdict == "SPAM" and score > 90
+
+
+def _local_server():
+    import http.server
+    import threading
+    hits = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, hits
+
+
+def test_ssrf_guard_checks_the_address_it_connects_to(monkeypatch):
+    """Even if the name lookup says "public", nothing is sent once the connection lands on a private address."""
+    server, hits = _local_server()
+    monkeypatch.setattr(se, "_public_ip", lambda host: "93.184.216.34")
+    try:
+        for host in ("127.0.0.1", "localhost"):
+            url = f"http://{host}:{server.server_port}/x"
+            assert se.expand_url(url) == url
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert hits == []
+
+
+def test_malformed_links_do_not_crash_the_scan():
+    for text in ("go to http://[click here]", "http://[::1", "http://a..b/ and http://" + "a" * 300):
+        urls, _ = se.analyze_links(text)
+        assert urls
+
+
+def test_no_new_lookups_after_the_time_budget(monkeypatch):
+    monkeypatch.setattr(se, "LINK_BUDGET", -1)
+    monkeypatch.setattr(se, "_public_ip", lambda host: (_ for _ in ()).throw(AssertionError("looked up")))
+    urls, _ = se.analyze_links("http://example.com/a http://example.com/b")
+    assert len(urls) == 2
