@@ -8,6 +8,7 @@ import ipaddress
 import os
 import re
 import socket
+import time
 from html import escape
 from urllib.parse import urljoin, urlparse
 
@@ -20,6 +21,9 @@ from sklearn.calibration import CalibratedClassifierCV
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.pipeline import Pipeline
 from sklearn.svm import LinearSVC
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import NewConnectionError
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATASET_PATH = os.path.join(BASE_DIR, "data", "sms.tsv")  # SMS Spam Collection (UCI)
@@ -31,6 +35,7 @@ _model = None
 
 MAX_URLS = 5
 MAX_REDIRECTS = 5
+LINK_BUDGET = 15  # seconds per scan: no new hop or lookup starts after this
 
 
 # --- 1. CORE ML ---
@@ -141,27 +146,75 @@ def _public_ip(host):
     return next(iter(ips), None)
 
 
-def expand_url(url):
+def _refuse_private_peer(conn, sock):
+    """Check the address the socket really reached, before any request is sent on it. Looking the name
+    up first isn't enough on its own: DNS can answer differently the second time."""
+    if not ipaddress.ip_address(sock.getpeername()[0]).is_global:
+        sock.close()
+        raise NewConnectionError(conn, "refusing a non-public address")
+    return sock
+
+
+class _PublicHTTPConnection(HTTPConnection):
+    def _new_conn(self):
+        return _refuse_private_peer(self, super()._new_conn())
+
+
+class _PublicHTTPSConnection(HTTPSConnection):
+    def _new_conn(self):
+        return _refuse_private_peer(self, super()._new_conn())
+
+
+class _PublicHTTPPool(HTTPConnectionPool):
+    ConnectionCls = _PublicHTTPConnection
+
+
+class _PublicHTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _PublicHTTPSConnection
+
+
+class _PublicOnlyAdapter(requests.adapters.HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _PublicHTTPPool, "https": _PublicHTTPSPool}
+
+
+def _head(url):
+    with requests.Session() as session:
+        session.trust_env = False  # a proxy would hide the real peer address
+        session.mount("http://", _PublicOnlyAdapter())
+        session.mount("https://", _PublicOnlyAdapter())
+        return session.head(url, allow_redirects=False, timeout=3,
+                            headers={"User-Agent": "VERDICT-link-scanner/1.0"})
+
+
+def _hostname(url):
+    """Host part of a URL, or "" if the URL is malformed (urlparse raises on "http://[oops")."""
+    try:
+        return urlparse(url).hostname or ""
+    except ValueError:
+        return ""
+
+
+def expand_url(url, deadline=None):
     """Follow redirects one hop at a time, refusing private, loopback or link-local targets (SSRF guard)."""
     current = url
     for _ in range(MAX_REDIRECTS):
-        parsed = urlparse(current)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        if deadline and time.monotonic() > deadline:
             return current
-        if _public_ip(parsed.hostname) is None:
+        host = _hostname(current)
+        if not host or urlparse(current).scheme not in ("http", "https"):
+            return current
+        if _public_ip(host) is None:
             return current
         try:
-            resp = requests.head(
-                current, allow_redirects=False, timeout=3,
-                headers={"User-Agent": "VERDICT-link-scanner/1.0"},
-            )
-        except requests.RequestException:
-            return current
-        location = resp.headers.get("Location")
-        if resp.is_redirect and location:
+            resp = _head(current)
+            location = resp.headers.get("Location")
+            if not (resp.is_redirect and location):
+                return current
             current = urljoin(current, location)
-            continue
-        return current
+        except (requests.RequestException, ValueError):
+            return current
     return current
 
 
@@ -185,12 +238,15 @@ _IP_URL = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 def analyze_links(text):
     urls = re.findall(r"(https?://\S+)", text)[:MAX_URLS]
     risks, final_urls = [], []
+    deadline = time.monotonic() + LINK_BUDGET
     for url in urls:
-        real_url = expand_url(url)
-        host = urlparse(real_url).hostname or ""
+        real_url = expand_url(url, deadline)
+        host = _hostname(real_url)
         ext = _tld(real_url)
         domain = f"{ext.domain}.{ext.suffix}" if ext.suffix else ext.domain
-        location, country = get_geo_location(host)
+        location, country = "Unknown", "Unknown"
+        if time.monotonic() < deadline:
+            location, country = get_geo_location(host)
 
         final_urls.append(
             f"{escape(url)} <br>⬇️ <br><b>{escape(real_url)}</b> <br>🌍 <b>{escape(location)}</b>"
